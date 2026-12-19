@@ -94,20 +94,19 @@ fn an_unknown_argument_is_a_usage_error() {
 
 #[test]
 fn a_missing_records_file_stops_with_the_file_error() {
-    let o = run(
-        &[
-            "--records",
-            "/nonexistent/records.json",
-            "--token-file",
-            "t",
-        ],
-        None,
-    );
+    // A missing file inside a fresh temp dir this test creates: ENOENT
+    // everywhere. (An absolute path outside it, e.g. under /, is EACCES in
+    // a sandbox that denies access to the root directory.)
+    let missing = scratch("missingrecords")
+        .join("records.json")
+        .to_string_lossy()
+        .into_owned();
+    let o = run(&["--records", &missing, "--token-file", "t"], None);
     assert_eq!(o.status.code(), Some(1));
     assert!(o.stdout.is_empty());
     assert_eq!(
         text(&o.stderr).trim_end(),
-        "FileNotFoundError: [Errno 2] No such file or directory: '/nonexistent/records.json'"
+        format!("FileNotFoundError: [Errno 2] No such file or directory: '{missing}'")
     );
 }
 
