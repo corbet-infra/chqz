@@ -1,0 +1,27 @@
+[package]
+name = "dnsreconcile"
+version = "0.1.0"
+edition = "2021"
+description = "Reconcile the Cloudflare DNS records of one zone with a declared set (upsert only)"
+publish = false
+
+[[bin]]
+name = "dnsreconcile"
+path = "src/main.rs"
+
+[lib]
+name = "dnsreconcile"
+path = "src/lib.rs"
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+# The HTTP client, with the rustls provider switched to `ring` (the `rustls`
+# feature of ureq enables the aws-lc-rs provider by default; this crate turns
+# that off and turns `ring` on, so the musl release build needs no cmake or
+# NASM and no `prebuilt-nasm` download).
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging", "ring"] }
+
+[profile.release]
+lto = true
+codegen-units = 1

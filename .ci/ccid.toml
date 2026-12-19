@@ -1,0 +1,40 @@
+schema = 1
+project = "chqz"
+
+[render]
+render_schema = 3
+
+# One manifest for the whole letter: every package keeps its own manifest root (its own Cargo.toml and Cargo.lock), so each Rust check
+# names its manifest path. The commands are the ones the packages ran in their own repositories, run from the repository root.
+
+# --- dnsreconcile ---------------------------------------------------------------------------------------------------------------------
+# The Rust tool (dnsreconcile --records records.json --token-file FILE [--yes]): its tests and lints, with the lock as committed.
+[checks.dnsreconcile-rust]
+kind = "commands"
+commands = [
+  ["cargo", "fmt", "--manifest-path", "dnsreconcile/Cargo.toml", "--all", "--", "--check"],
+  ["cargo", "clippy", "--all-targets", "--locked", "--manifest-path", "dnsreconcile/Cargo.toml", "--", "-D", "warnings"],
+  ["cargo", "test", "--locked", "--manifest-path", "dnsreconcile/Cargo.toml"],
+]
+cache_tools = [["rustc", "-vV"], ["cargo", "--version"]]
+
+[jobs.verify]
+scheduler = "forgejo"
+runs_on = "linux"
+checks = ["dnsreconcile-rust"]
+workflow = "ci"
+command = ["ccid:run-declared-checks"]
+
+# The dnsreconcile release is one static Linux binary (x86_64, musl), built only when a release is dispatched; promotion adds SHA256SUMS.
+# The tag is dnsreconcile-v<version>.
+[checks.dnsreconcile-release-build]
+kind = "commands"
+commands = [["bash", ".ci/dnsreconcile-release-build.sh"]]
+# never cached: a cached check sees only its declared environment, and the release run hands over CCID_RELEASE_*
+cache = false
+
+[release.dnsreconcile]
+kind = "binary"
+version = "dnsreconcile/Cargo.toml"
+platforms = ["linux-x86_64"]
+build = ["dnsreconcile-release-build"]
