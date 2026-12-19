@@ -62,8 +62,8 @@ fn ambiguous_when_more_than_one() {
 
 #[test]
 fn ok_for_an_a_record() {
-    let ex = vec![json!({"content": "100.1.2.3", "proxied": false})];
-    let (a, _) = decide(&ex, "h", "A", "100.1.2.3", false, &foreign()).unwrap();
+    let ex = vec![json!({"content": "192.0.2.3", "proxied": false})];
+    let (a, _) = decide(&ex, "h", "A", "192.0.2.3", false, &foreign()).unwrap();
     assert_eq!(a, Action::Ok);
 }
 

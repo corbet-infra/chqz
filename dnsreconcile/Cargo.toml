@@ -15,12 +15,20 @@ path = "src/lib.rs"
 
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
-# The HTTP client, with the rustls provider switched to `ring` (the `rustls`
-# feature of ureq enables the aws-lc-rs provider by default; this crate turns
-# that off and turns `ring` on, so the musl release build needs no cmake or
-# NASM and no `prebuilt-nasm` download).
-ureq = { version = "3", default-features = false, features = ["rustls-no-provider"] }
+# The HTTP client. Its `rustls` feature would enable the aws-lc-rs provider;
+# this crate turns that off, so the musl release build needs no cmake or NASM
+# and no `prebuilt-nasm` download, and selects the `ring` provider itself
+# (in `Cf`). `rustls-webpki-roots` carries the trust roots in the binary: with
+# `rustls-no-provider` alone, the first HTTPS call panics ("WebPki is
+# disabled"). A test (`tests/tls.rs`) goes through TLS to keep this true.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging", "ring"] }
+
+[dev-dependencies]
+# The test fakes: a self-signed certificate for the TLS test, and a zero
+# linger to reset a connection.
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+socket2 = "0.6"
 
 [profile.release]
 lto = true

@@ -236,18 +236,34 @@ pub struct Cf {
 }
 
 impl Cf {
+    /// A client that trusts the Mozilla root certificates built into the
+    /// binary (no CA bundle is read from the system, so a bare container
+    /// works). The TLS provider is `ring` (see Cargo.toml).
     pub fn new(token: String, base: String) -> Self {
-        // The process-wide rustls provider, with `ring` (see Cargo.toml). ureq
-        // falls back to the aws-lc-rs provider this feature set does not
-        // enable, so the default must be installed here.
-        #[allow(deprecated)]
-        let _ = rustls::crypto::CryptoProvider::install_default(
-            rustls::crypto::ring::default_provider(),
-        );
+        Self::with_roots(token, base, ureq::tls::RootCerts::WebPki)
+    }
+
+    /// A client that trusts only the given root certificates (DER). The
+    /// production run never calls this; the tests use it to trust a
+    /// self-signed fake API over TLS.
+    pub fn with_root_certs(token: String, base: String, roots_der: Vec<Vec<u8>>) -> Self {
+        let certs = roots_der
+            .into_iter()
+            .map(|der| ureq::tls::Certificate::from_der(&der).to_owned());
+        Self::with_roots(token, base, ureq::tls::RootCerts::from(certs))
+    }
+
+    fn with_roots(token: String, base: String, roots: ureq::tls::RootCerts) -> Self {
+        let provider = std::sync::Arc::new(ring_provider());
+        let tls = ureq::tls::TlsConfig::builder()
+            .root_certs(roots)
+            .unversioned_rustls_crypto_provider(provider)
+            .build();
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(true)
             .max_redirects(0)
             .timeout_global(Some(Duration::from_secs(30)))
+            .tls_config(tls)
             .build()
             .into();
         Cf { token, base, agent }
@@ -309,7 +325,7 @@ impl Cf {
         };
         let out: Value = match serde_json::from_str(&text) {
             Ok(v) => v,
-            Err(e) => return Err(CallError::Fatal(Fatal::msg(json_error(&e)))),
+            Err(e) => return Err(CallError::Fatal(Fatal::msg(json_error(&e, &text)))),
         };
         if out.get("success") != Some(&Value::Bool(true)) {
             return Err(CallError::Cf(CfError::Api));
@@ -323,23 +339,21 @@ impl Cf {
     }
 }
 
+/// The `ring` TLS provider. rustls deprecates `ring::default_provider` (since
+/// 0.23.48) only because the `ring` backend has no post-quantum key exchange;
+/// it has no other constructor, and a REST client of one fixed API does not
+/// need one. This is the single place that names it.
+#[allow(deprecated)]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 /// A call failure is either a per-name `FAILED` ([`CfError`]) or a fatal stop
 /// ([`Fatal`]).
 #[derive(Debug)]
 pub enum CallError {
     Cf(CfError),
     Fatal(Fatal),
-}
-
-impl CallError {
-    /// The per-name `FAILED` message is built by the caller (it knows the
-    /// method and path); this is only for completeness.
-    pub fn message(&self, method: &str, path: &str) -> String {
-        match self {
-            CallError::Cf(e) => e.message(method, path),
-            CallError::Fatal(f) => f.0.clone(),
-        }
-    }
 }
 
 /// The Python `e.reason` of a `URLError`, as faithfully as the OS lets us
@@ -389,48 +403,70 @@ fn reset_fatal() -> Fatal {
     Fatal::msg("ConnectionResetError: [Errno 104] Connection reset by peer".to_string())
 }
 
-/// The Python `json.decoder.JSONDecodeError` message for a malformed body.
-/// serde_json's own messages differ in wording, so the common shapes are
-/// named after the Python decoder's.
-fn json_error(e: &serde_json::Error) -> String {
+/// The Python `json.decoder.JSONDecodeError` message for a malformed body:
+/// `<message>: line L column C (char N)`. serde_json words and places its
+/// errors differently, so the common shapes are mapped onto the decoder's
+/// wording and positions (the wording of the rarer shapes is best effort, and
+/// Python's own wording varies between its versions).
+fn json_error(e: &serde_json::Error, text: &str) -> String {
     let msg = e.to_string();
     // serde_json ends its messages with " at line L column C".
-    let (core, linecol) = match msg.rsplit_once(" at line ") {
-        Some((c, lc)) => (c, lc),
-        None => (msg.as_str(), ""),
+    let core = match msg.rsplit_once(" at line ") {
+        Some((c, _)) => c,
+        None => msg.as_str(),
     };
-    let mapped = if core.starts_with("expected value") || core.starts_with("expected ident") {
-        // `expected ident` is serde_json's name for a bare word where a
-        // value was expected (`this is not json`); Python says the same
-        // `Expecting value` at the same position.
-        "Expecting value".to_string()
+    let chars: Vec<char> = text.chars().collect();
+    // The 0-based character offset serde_json stopped at.
+    let mut off = {
+        let mut o = 0usize;
+        for (i, l) in text.split('\n').enumerate() {
+            if i + 1 == e.line() {
+                o += e.column().saturating_sub(1).min(l.chars().count());
+                break;
+            }
+            o += l.chars().count() + 1;
+        }
+        o.min(chars.len())
+    };
+    let mapped = if core.starts_with("expected ident") {
+        // A bad bare word (`this is not json`): serde_json stops after the
+        // letters it matched, Python reports where the word starts.
+        while off > 0 && chars[off - 1].is_ascii_alphabetic() {
+            off -= 1;
+        }
+        "Expecting value"
+    } else if core.starts_with("expected value") {
+        "Expecting value"
+    } else if core.starts_with("EOF while parsing a value") {
+        // Python reports a missing value where the text ends.
+        off = chars.len();
+        "Expecting value"
+    } else if core.starts_with("trailing comma") {
+        // The older decoder's wording: the character after the comma tells
+        // an array (`]`) from an object (`}`).
+        if chars.get(off) == Some(&'}') {
+            "Expecting property name enclosed in double quotes"
+        } else {
+            "Expecting value"
+        }
     } else if core.starts_with("expected `,` or `}`") || core.starts_with("expected `,` or `]`") {
-        "Expecting ',' delimiter".to_string()
+        "Expecting ',' delimiter"
     } else if core.starts_with("expected `:`") {
-        "Expecting ':' delimiter".to_string()
+        "Expecting ':' delimiter"
     } else if core.starts_with("key must be a string") {
-        "Expecting property name enclosed in double quotes".to_string()
+        "Expecting property name enclosed in double quotes"
     } else if core.starts_with("trailing characters") {
-        "Extra data".to_string()
-    } else if core.starts_with("EOF while parsing") {
-        "Expecting value".to_string()
+        "Extra data"
     } else if core.starts_with("control character") {
-        "Invalid control character at".to_string()
+        "Invalid control character at"
     } else {
-        core.to_string()
+        core
     };
-    // Python: `Expecting value: line 1 column 1 (char 0)`.
-    if let Some((line, col)) = linecol.split_once(" column ") {
-        let col_no: usize = col.trim().parse().unwrap_or(1);
-        let line_no: usize = line.trim().parse().unwrap_or(1);
-        // serde_json columns are 1-based exactly like Python's for the first
-        // character; the char offset is only exact on a single line, which is
-        // the shape of an API reply.
-        let ch = col_no.saturating_sub(1);
-        format!("{mapped}: line {line_no} column {col_no} (char {ch})")
-    } else {
-        mapped
-    }
+    // Line and column of the offset, 1-based like Python's.
+    let before: String = chars[..off].iter().collect();
+    let line = before.matches('\n').count() + 1;
+    let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+    format!("{mapped}: line {line} column {col} (char {off})")
 }
 
 // ---------------------------------------------------------------------------
@@ -549,8 +585,7 @@ pub type Want = (String, String, String, bool);
 /// `[(h, "A", ip, False) for h, ip in sorted(rec["a"].items())]`. A missing
 /// or mistyped key was a `KeyError`/`TypeError` in Python: [`Fatal`].
 pub fn build_want(rec: &Value) -> Result<Vec<Want>, Fatal> {
-    let zone = rec_key_str(rec, "zone")?;
-    let _ = zone;
+    rec_key_str(rec, "zone")?;
     let tunnel = rec_key_str(rec, "tunnel")?.to_string();
     let cnames = rec
         .get("cnames")
@@ -812,7 +847,7 @@ fn file_error(e: &std::io::Error, path: &str) -> String {
 /// Parse the records file text (`json.load(open(...))`): a malformed file was
 /// an uncaught JSONDecodeError there.
 pub fn parse_records(text: &str) -> Result<Value, Fatal> {
-    serde_json::from_str(text).map_err(|e| Fatal::msg(json_error(&e)))
+    serde_json::from_str(text).map_err(|e| Fatal::msg(json_error(&e, text)))
 }
 
 /// The text a fatal stop reports (without a traceback: see [`Fatal`]).

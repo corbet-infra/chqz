@@ -38,11 +38,14 @@ hostname to address):
 ```
 
 The token is read from the token file and never printed. Network: the Cloudflare API
-(`https://api.cloudflare.com/client/v4`) — GET zones by name, GET/POST/PUT
-dns_records, 30 s timeout, bearer token, JSON bodies
-`{"type", "name", "content", "proxied", "ttl": 1}`. The `DNSRECONCILE_API_BASE`
-environment variable replaces the API base (test-only hook, for a fake API on a
-local address).
+(`https://api.cloudflare.com/client/v4`) over TLS, with the Mozilla root certificates
+built into the binary (no CA bundle is read from the system, so a bare container
+works) — GET zones by name, GET/POST/PUT dns_records, 30 s timeout, bearer token, JSON
+bodies `{"type", "name", "content", "proxied", "ttl": 1}`.
+
+`DNSRECONCILE_API_BASE` replaces the API base. It is a hook for tests, for a fake API on
+a local address, and **a deployment must never set it**: the bearer token goes wherever
+it points, over plain `http://` too. A run that sets it prints a warning on stderr.
 
 The last line reports the counts: `cloudflare-dns-reconcile: N name(s), M change(s),
 rc=R` (plus ` (dry run, nothing written)` without `--yes`). Exit 1 when any name
@@ -58,8 +61,21 @@ source. The port keeps the program's flags, output text and exit codes byte for
 byte, including where it stopped: a malformed JSON body or a dropped connection
 stopped the old program with an uncaught exception, and stops this one the same
 way (the one-line fatal message names the Python exception; it carries no
-traceback). The decision function `decide` is ported as a pure function
-(`dnsreconcile::decide`), with the old test's assertions in `tests/decide.rs`.
+traceback). The wording and position of a JSON error follow the old decoder for the
+common shapes (a bare word, a missing value, a missing delimiter, extra data); the rarer
+shapes are best effort, and Python's own wording changed between its versions. The
+decision function `decide` is ported as a pure function (`dnsreconcile::decide`), with
+the old test's assertions in `tests/decide.rs`.
+
+What differs from the old program, on purpose:
+
+- `--help` is a new, short text (the old one named the deployment it served). The
+  argument rules are the old ones (abbreviations, `--opt=value`, `--`, exit 2 with the
+  parser's message), but the usage line is not wrapped to the terminal width.
+- The 30 s timeout bounds a whole call; the old program's `timeout=30` applied to each
+  socket operation.
+- Redirects are not followed; the old program followed them. The Cloudflare API does not
+  redirect.
 
 ## Checks and releases
 
@@ -68,7 +84,7 @@ the generated files are never edited by hand):
 
 | Package | Checks |
 |---|---|
-| `dnsreconcile` | `cargo fmt`, `cargo clippy` with warnings denied and `cargo test` of the crate. The tests run against a fake Cloudflare API on `127.0.0.1` (state model, request log, failure injection: HTTP 500, `success: false`, malformed JSON, connection reset, missing zone, empty token); no real API is contacted |
+| `dnsreconcile` | `cargo fmt`, `cargo clippy` with warnings denied and `cargo test` of the crate. The tests run against a fake Cloudflare API on `127.0.0.1` (state model, request log, failure injection: HTTP 500, `success: false`, malformed JSON, connection reset, missing zone, empty token); the HTTPS path is tested against a fake with a self-signed certificate (`tests/tls.rs`: the built-in roots refuse it without panicking, a trusted root lets a whole run through); the binary is run for its arguments, files, exit codes and stderr text (`tests/cli.rs`); no real API is contacted |
 
 `dnsreconcile` has a release. It is built when it is dispatched, never on a commit:
 one static x86_64 Linux binary (`dnsreconcile-v<version>-x86_64-unknown-linux-musl`)

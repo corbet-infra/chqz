@@ -6,148 +6,36 @@
 //! ```
 //!
 //! The flags, the output text and the exit codes match the former Python
-//! program `cloudflare-dns-reconcile.py` (including its argparse behaviour);
-//! see `parse_args` below.
+//! program (including how its argument parser took abbreviations, `=` forms
+//! and `--`); the help text is new and neutral. See `parse_args` below.
 
 use dnsreconcile::{fatal_text, parse_records, read_text, reconcile, Cf, Fatal, CF, PROG};
 use std::process::ExitCode;
 
-const DESCRIPTION: &str = "Reconcile the Cloudflare DNS records that srv's tunnel and srv's unproxied names need (O89 / \"what stays on srv\": moved to Frankfurt; workloads brh-fra-k8s/edge/dns).\n\n  cloudflare-dns-reconcile.py --records records.json --token-file FILE [--yes]\n\nrecords.json (rendered by tools/cloudflare-dns-render.sh from the nixnas configuration, nixnet.ingress):\n  zone, tunnel (<id>.cfargotunnel.com), foreign [tunnel targets another workspace owns], cnames [host...] (proxied CNAME to the tunnel),\n  a {host: ip} (unproxied A records).\n\nThe semantics are those of the srv unit it replaces (nixnet-ingress-dns-reconcile): UPSERT ONLY, never a delete; a record whose content is a\nforeign tunnel is left alone; more than one existing record of the type is an ambiguity and is refused for that name. Without --yes it only\nreports what it would create or change (the dry run). Exit 1 when any name failed. Standard library only; the token is never printed.";
+const DESCRIPTION: &str = "Reconcile the Cloudflare DNS records of one zone with a declared set.
 
-/// The usage line(s), wrapped the way argparse wraps them
-/// (`HelpFormatter._format_usage`): if `usage: <prog>` is at most 3/4 of the
-/// text width, the parts `[-h]`, `--records RECORDS`, `--token-file
-/// TOKEN_FILE`, `[--yes]` follow it on the first line, packed greedily, with
-/// continuations indented by its length; otherwise the prog stands alone on
-/// its line and the parts are indented by seven spaces (`usage: `). The text
-/// width is `COLUMNS` minus two (else 80 minus two) — the same fallback
-/// `shutil.get_terminal_size` uses when the output is not a terminal.
+records.json declares the zone, the tunnel target (<id>.cfargotunnel.com), the tunnel targets
+another workspace owns (foreign), the hostnames that take a proxied CNAME to the tunnel (cnames)
+and the unproxied A records (a, a map of hostname to address):
+
+  {\"zone\": \"example.org\", \"tunnel\": \"<id>.cfargotunnel.com\", \"foreign\": [],
+   \"cnames\": [\"app.example.org\"], \"a\": {\"mgmt.example.org\": \"192.0.2.23\"}}
+
+UPSERT ONLY, never a delete. A record whose content is a foreign tunnel is left alone; more
+than one existing record of the type is an ambiguity and is refused for that name. Without
+--yes it only reports what it would create or change (the dry run). Exit 1 when any name
+failed. The token is read from a file and never printed.";
+
+/// The usage line.
 fn usage(prog: &str) -> String {
-    let width = term_width();
-    let parts = [
-        "[-h]",
-        "--records RECORDS",
-        "--token-file TOKEN_FILE",
-        "[--yes]",
-    ];
-    let prefix = "usage: ";
-    if prefix.len() + prog.len() <= (3 * width) / 4 {
-        let indent = format!("{prefix}{prog} ");
-        let mut lines: Vec<String> = Vec::new();
-        let mut cur = indent.clone();
-        for (i, part) in parts.iter().enumerate() {
-            if i == 0 {
-                cur.push_str(part);
-            } else if cur.len() + 1 + part.len() <= width {
-                cur.push(' ');
-                cur.push_str(part);
-            } else {
-                lines.push(cur);
-                cur = format!("{}{}", " ".repeat(indent.len()), part);
-            }
-        }
-        lines.push(cur);
-        lines.join("\n")
-    } else {
-        let cont = " ".repeat(prefix.len());
-        let mut lines: Vec<String> = vec![format!("{prefix}{prog}")];
-        let mut cur = String::new();
-        for part in parts {
-            if cur.is_empty() {
-                cur = format!("{cont}{part}");
-            } else if cur.len() + 1 + part.len() <= width {
-                cur.push(' ');
-                cur.push_str(part);
-            } else {
-                lines.push(cur);
-                cur = format!("{cont}{part}");
-            }
-        }
-        if !cur.is_empty() {
-            lines.push(cur);
-        }
-        lines.join("\n")
-    }
-}
-
-/// The terminal width argparse wraps at (see [`usage`]).
-fn term_width() -> usize {
-    std::env::var("COLUMNS")
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .filter(|&n| n > 0)
-        .unwrap_or(80)
-        .saturating_sub(2)
+    format!("usage: {prog} [-h] --records RECORDS --token-file TOKEN_FILE [--yes]")
 }
 
 fn help_text(prog: &str) -> String {
-    // argparse's HelpFormatter._format_action, for this program's four
-    // actions (invocations `-h, --help`, `--records RECORDS`,
-    // `--token-file TOKEN_FILE`, `--yes`; the longest is 23, so
-    // `_action_max_length + 2` is 25 and never binds):
-    //   help_position = min(25, min(24, max(width - 20, 4))), indent 2
-    //   action_width  = help_position - 2 - 2
-    // An invocation at most action_width long carries its help on the same
-    // line, padded to help_position with two spaces after the field; a
-    // longer one puts the help on the next line at help_position. The help
-    // text wraps at max(width - help_position, 11). The two actions without
-    // help are printed bare. (Verified against the old program across
-    // COLUMNS 26..71 and the defaults.)
-    let width = term_width();
-    let u = usage(prog);
-    let help_position = 24usize.min(width.saturating_sub(20).max(4));
-    let action_width = help_position.saturating_sub(4);
-    let help_width = width.saturating_sub(help_position).max(11);
-    let entry = |inv: &str, help: &str| -> String {
-        let mut out = String::new();
-        let first_line_words: Vec<&str> = help.split(' ').collect();
-        let wrapped = wrap_words(&first_line_words, help_width);
-        if inv.len() <= action_width {
-            let mut line = format!("  {inv:<action_width$}  ");
-            line.push_str(&wrapped[0]);
-            out.push_str(&line);
-            out.push('\n');
-        } else {
-            out.push_str(&format!("  {inv}\n"));
-            out.push_str(&" ".repeat(help_position));
-            out.push_str(&wrapped[0]);
-            out.push('\n');
-        }
-        for extra in &wrapped[1..] {
-            out.push_str(&" ".repeat(help_position));
-            out.push_str(extra);
-            out.push('\n');
-        }
-        out
-    };
     format!(
-        "{u}\n\n{DESCRIPTION}\n\noptions:\n{}  --records RECORDS\n  --token-file TOKEN_FILE\n{}",
-        entry("-h, --help", "show this help message and exit"),
-        entry("--yes", "really write (default: the dry run)"),
+        "{}\n\n{DESCRIPTION}\n\noptions:\n  -h, --help            show this help message and exit\n  --records RECORDS     the records file (JSON)\n  --token-file TOKEN_FILE\n                        a file holding the API token\n  --yes                 really write (default: the dry run)\n",
+        usage(prog)
     )
-}
-
-/// Greedy word wrap at `width` columns (textwrap's behaviour for these
-/// texts: words are never split — the longest word, `(default:`, is 9
-/// columns and the wrap width is at least 11).
-fn wrap_words(words: &[&str], width: usize) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    for word in words {
-        if cur.is_empty() {
-            cur.push_str(word);
-        } else if cur.len() + 1 + word.len() <= width {
-            cur.push(' ');
-            cur.push_str(word);
-        } else {
-            lines.push(cur);
-            cur = word.to_string();
-        }
-    }
-    if !cur.is_empty() || lines.is_empty() {
-        lines.push(cur);
-    }
-    lines
 }
 
 /// The value the Python program would take for an argument, after the
@@ -406,7 +294,16 @@ fn run() -> Result<i32, Fatal> {
         eprintln!("empty API token");
         return Ok(1);
     }
-    let base = std::env::var("DNSRECONCILE_API_BASE").unwrap_or_else(|_| CF.to_string());
+    let base = match std::env::var("DNSRECONCILE_API_BASE") {
+        Ok(b) => {
+            // A hook for a fake API in tests. It sends the token wherever it
+            // points, so a run that sets it says so (stderr only: stdout is
+            // the program's report).
+            eprintln!("warning: DNSRECONCILE_API_BASE is set; the API token goes to {b}");
+            b
+        }
+        Err(_) => CF.to_string(),
+    };
     let cf = Cf::new(token.clone(), base);
     let out = reconcile(&rec, &token, a.yes, &cf);
     for line in &out.lines {
