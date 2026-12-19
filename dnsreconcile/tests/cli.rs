@@ -39,28 +39,40 @@ fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
+/// The whole help text, as a snapshot: it is read in public, so a change to
+/// it (a host, a namespace or a tool name creeping in) shows up here and is
+/// reviewed on purpose.
+const HELP: &str = "usage: dnsreconcile [-h] --records RECORDS --token-file TOKEN_FILE [--yes]
+
+Reconcile the Cloudflare DNS records of one zone with a declared set.
+
+records.json declares the zone, the tunnel target (<id>.cfargotunnel.com), the tunnel targets
+another workspace owns (foreign), the hostnames that take a proxied CNAME to the tunnel (cnames)
+and the unproxied A records (a, a map of hostname to address):
+
+  {\"zone\": \"example.org\", \"tunnel\": \"<id>.cfargotunnel.com\", \"foreign\": [],
+   \"cnames\": [\"app.example.org\"], \"a\": {\"mgmt.example.org\": \"192.0.2.23\"}}
+
+UPSERT ONLY, never a delete. A record whose content is a foreign tunnel is left alone; more
+than one existing record of the type is an ambiguity and is refused for that name. Without
+--yes it only reports what it would create or change (the dry run). Exit 1 when any name
+failed. The token is read from a file and never printed.
+
+options:
+  -h, --help            show this help message and exit
+  --records RECORDS     the records file (JSON)
+  --token-file TOKEN_FILE
+                        a file holding the API token
+  --yes                 really write (default: the dry run)
+";
+
 #[test]
-fn help_exits_zero_and_names_nothing_private() {
+fn help_exits_zero_with_the_neutral_text() {
+    // The program's name in the usage line is its file name.
     let o = run(&["--help"], None);
     assert_eq!(o.status.code(), Some(0));
-    let out = text(&o.stdout);
-    assert!(out.starts_with("usage: "), "{out}");
-    assert!(out.contains("--records") && out.contains("--token-file") && out.contains("--yes"));
-    // The help is read in public: no host, namespace, ticket or internal
-    // tool name (the old program's help carried several).
-    for private in [
-        "srv",
-        "nixnas",
-        "nixnet",
-        "brh-",
-        "O89",
-        "Frankfurt",
-        ".py",
-        ".sh",
-    ] {
-        assert!(!out.contains(private), "help names {private:?}: {out}");
-    }
-    assert!(out.contains("example.org"));
+    assert_eq!(text(&o.stdout), HELP);
+    assert!(o.stderr.is_empty());
 }
 
 #[test]
