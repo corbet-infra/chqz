@@ -55,9 +55,8 @@ failed (HTTP error, `success != true`, ambiguity, zone lookup, empty token).
 
 `dnsreconcile` is a Rust rewrite of the former Python program
 `cloudflare-dns-reconcile.py` (with its decision test
-`cloudflare-dns-reconcile-test.py`). The two copies of that program — in the
-infrastructure repository and in the workloads that ran it — end with this one
-source. The port keeps the program's flags, output text and exit codes byte for
+`cloudflare-dns-reconcile-test.py`). The copies of that program elsewhere
+end with this one source. The port keeps the program's flags, output text and exit codes byte for
 byte, including where it stopped: a malformed JSON body or a dropped connection
 stopped the old program with an uncaught exception, and stops this one the same
 way (the one-line fatal message names the Python exception; it carries no

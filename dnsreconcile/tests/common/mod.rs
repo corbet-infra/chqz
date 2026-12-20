@@ -91,7 +91,7 @@ pub fn records_json() -> Value {
         "cnames": ["app.example.org", "docs.example.org"],
         "a": {
             "mgmt.example.org": "192.0.2.23",
-            "nas.example.org": "192.0.2.6"
+            "node.example.org": "192.0.2.6"
         }
     })
 }
@@ -337,5 +337,5 @@ pub fn seed_equal(f: &mut Fake) {
         true,
     );
     f.add("A", "mgmt.example.org", "192.0.2.23", false);
-    f.add("A", "nas.example.org", "192.0.2.6", false);
+    f.add("A", "node.example.org", "192.0.2.6", false);
 }

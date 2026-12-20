@@ -28,7 +28,7 @@ fn empty_zone_creates_all_with_yes() {
             "[app.example.org] CREATE CNAME -> tunnel0.cfargotunnel.com (proxied=True)",
             "[docs.example.org] CREATE CNAME -> tunnel0.cfargotunnel.com (proxied=True)",
             "[mgmt.example.org] CREATE A -> 192.0.2.23 (proxied=False)",
-            "[nas.example.org] CREATE A -> 192.0.2.6 (proxied=False)",
+            "[node.example.org] CREATE A -> 192.0.2.6 (proxied=False)",
             "cloudflare-dns-reconcile: 4 name(s), 4 change(s), rc=0",
         ]
     );
@@ -70,7 +70,7 @@ fn equal_zone_is_all_ok_and_writes_nothing() {
             "[app.example.org] ok",
             "[docs.example.org] ok",
             "[mgmt.example.org] ok",
-            "[nas.example.org] ok",
+            "[node.example.org] ok",
             "cloudflare-dns-reconcile: 4 name(s), 0 change(s), rc=0",
         ]
     );
@@ -95,7 +95,7 @@ fn updates_wrong_records() {
             true,
         );
         f.add("A", "mgmt.example.org", "192.0.2.99", false);
-        f.add("A", "nas.example.org", "192.0.2.6", false);
+        f.add("A", "node.example.org", "192.0.2.6", false);
         f
     }));
     let base = serve(Arc::clone(&fake));
@@ -138,7 +138,7 @@ fn updates_wrong_records() {
                 false
             ),
             (
-                "nas.example.org".into(),
+                "node.example.org".into(),
                 "A".into(),
                 "192.0.2.6".into(),
                 false
@@ -227,7 +227,7 @@ fn http500_is_a_per_name_failure() {
 fn success_false_is_a_per_name_failure() {
     let fake = Arc::new(Mutex::new({
         let mut f = Fake::new();
-        f.fail = Some(Fail::SuccessFalse("nas.example.org".to_string()));
+        f.fail = Some(Fail::SuccessFalse("node.example.org".to_string()));
         f
     }));
     let base = serve(Arc::clone(&fake));
@@ -235,7 +235,7 @@ fn success_false_is_a_per_name_failure() {
     assert_eq!(rc, 1);
     assert_eq!(
         lines[3],
-        "[nas.example.org] FAILED: GET /zones/zone0123456789abcdef0123456789ab/dns_records -> API error"
+        "[node.example.org] FAILED: GET /zones/zone0123456789abcdef0123456789ab/dns_records -> API error"
     );
 }
 
