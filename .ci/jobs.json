@@ -2,36 +2,8 @@
   "schema": 1,
   "generator": "ccid render v1",
   "tool_revision": "",
-  "manifest_sha256": "e1c4a49348f63e8ea6cce9a84fa525174b3d4a6224d66ab3fc390a3ba7f22949",
+  "manifest_sha256": "147912e028fdbb380ca0a6f050d7c0342792cc759256977f4a5d5cd6a6555c0b",
   "jobs": {
-    "release-dnsreconcile": {
-      "job": "release-dnsreconcile",
-      "scheduler": "forgejo",
-      "checks": [
-        "dnsreconcile-release-build"
-      ],
-      "workflow": "release-dnsreconcile",
-      "command": [
-        "ccid:release-build"
-      ],
-      "runs_on": "linux",
-      "events": [
-        "manual"
-      ]
-    },
-    "release-dnsreconcile-promote": {
-      "job": "release-dnsreconcile-promote",
-      "scheduler": "forgejo",
-      "checks": [],
-      "workflow": "release-dnsreconcile",
-      "command": [
-        "ccid:release-promote"
-      ],
-      "runs_on": "linux",
-      "events": [
-        "manual"
-      ]
-    },
     "verify": {
       "job": "verify",
       "scheduler": "forgejo",
